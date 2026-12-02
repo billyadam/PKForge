@@ -34,6 +34,44 @@ public sealed class ExpansionGeometryRecordsTests
     }
 
     [Fact]
+    public void BoxNamesMayHoldSpacesBetweenCharacters()
+    {
+        // BOX1 … BOX13 and Super Mariomon's default 14th box, "CPT BOX" (0x00 is a space in Gen 3 text).
+        static byte[] Storage(byte[] last)
+        {
+            var storage = new byte[14 * 10];
+            for (var box = 0; box < 13; box++)
+            {
+                byte[] name = box < 9 ? [0xBC, 0xC9, 0xD2, (byte)(0xA2 + box), 0xFF] : [0xBC, 0xC9, 0xD2, 0xA2, (byte)(0xA1 + box - 9), 0xFF];
+                name.CopyTo(storage, box * 9);
+            }
+            last.CopyTo(storage, 13 * 9);
+            return storage;
+        }
+        Assert.True(ExpansionFormat.HasBoxNames(Storage([0xBD, 0xCA, 0xCE, 0x00, 0xBC, 0xC9, 0xD2, 0xFF]), 0, 14));
+        Assert.False(ExpansionFormat.HasBoxNames(Storage([0x00, 0xBC, 0xC9, 0xD2, 0xFF]), 0, 14)); // starts with a space
+        Assert.False(ExpansionFormat.HasBoxNames(Storage([0xBC, 0xC9, 0xD2, 0x00, 0xFF]), 0, 14)); // ends with one
+        Assert.False(ExpansionFormat.HasBoxNames(Storage([0xFF]), 0, 14));                         // empty
+    }
+
+    [Fact]
+    public void AFreshSuperMariomonSaveIsReadWithItsDefaultBoxNames()
+    {
+        if (Environment.GetEnvironmentVariable("PKFORGE_ROM_DIR") is not { Length: > 0 } dir || !Directory.Exists(dir))
+            return;
+        // Found by content, whatever the file is called: a save still holding the default "CPT BOX".
+        byte[] cptBox = [0xBD, 0xCA, 0xCE, 0x00, 0xBC, 0xC9, 0xD2, 0xFF];
+        var fresh = Directory.EnumerateFiles(dir, "*.sav").Select(File.ReadAllBytes)
+            .Where(bytes => bytes.AsSpan().IndexOf(cptBox) >= 0).ToList();
+        foreach (var save in fresh)
+        {
+            Assert.Same(ExpansionProfile.TeamRocketEditionGeometry, ExpansionFormat.LooksLike(save.AsSpan(0, ExpansionFormat.FileSize)));
+            using var session = new SaveEngine().OpenSession(save, "fresh.sav");
+            Assert.Contains(session.Snapshot.Slots, slot => slot.Box == -1 && slot.Species > 0);
+        }
+    }
+
+    [Fact]
     public void SuperMariomonReadsAsExpansionRecordsAndKeepsItsTag()
     {
         if (Environment.GetEnvironmentVariable("PKFORGE_ROM_DIR") is not { Length: > 0 } dir || !Directory.Exists(dir)

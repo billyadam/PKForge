@@ -111,7 +111,8 @@ public sealed class Gen3RomNameTableTests
             return;
         foreach (var path in Directory.EnumerateFiles(dir, "*.gba"))
         {
-            var table = Gen3SpeciesNameTable.Find(File.ReadAllBytes(path));
+            var rom = File.ReadAllBytes(path);
+            var table = Gen3SpeciesNameTable.Find(rom);
             var file = Path.GetFileName(path);
             Assert.True(table is not null, $"no name table in {file}");
             // Spot checks on the hacks this was proven on, when they are the ones provided.
@@ -123,7 +124,7 @@ public sealed class Gen3RomNameTableTests
                 continue;
             }
             Assert.Equal("BULBASAUR", table.NameOf(1)?.ToUpperInvariant());
-            if (file.Contains("Mariomon", StringComparison.OrdinalIgnoreCase))
+            if (RealRoms.IsMariomon(rom))
             {
                 Assert.Equal("PIRANHA P.", table.NameOf(906));
                 Assert.Equal("GOOMBA", table.NameOf(915));

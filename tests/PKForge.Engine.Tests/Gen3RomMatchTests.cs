@@ -76,8 +76,9 @@ public sealed class Gen3RomMatchTests
         Assert.NotEmpty(records);
         foreach (var romPath in Directory.EnumerateFiles(dir, "*.gba"))
         {
-            var verdict = Gen3RomMatch.Compare(Gen3SpeciesNameTable.Find(File.ReadAllBytes(romPath))!, records);
-            var own = Path.GetFileName(romPath).Contains("Mariomon", StringComparison.OrdinalIgnoreCase);
+            var rom = File.ReadAllBytes(romPath);
+            var verdict = Gen3RomMatch.Compare(Gen3SpeciesNameTable.Find(rom)!, records);
+            var own = RealRoms.IsMariomon(rom);
             Assert.True(own == verdict.Fits, $"{Path.GetFileName(romPath)}: {verdict}");
         }
     }

@@ -129,7 +129,7 @@ public sealed class Gen3IconTableTests
             var file = Path.GetFileName(path);
             var icons = Gen3IconTable.Find(rom, Gen3SpeciesNameTable.Find(rom));
             Assert.True(icons is not null, $"no icons in {file}");
-            int[] wanted = file.Contains("Mariomon", StringComparison.OrdinalIgnoreCase) ? [1, 25, 906, 915, 943, 1056]
+            int[] wanted = RealRoms.IsMariomon(rom) ? [1, 25, 906, 915, 943, 1056]
                 : file.Contains("Seaglass", StringComparison.OrdinalIgnoreCase) ? [1, 4, 25, 252, 700, 956]
                 : [1, 4, 7, 25, 277, 280];
             foreach (var s in wanted)
@@ -148,7 +148,7 @@ public sealed class Gen3IconTableTests
             // list matches, so its icons are found from the layout before the palettes.
             if (file.Contains("Emerald (U)", StringComparison.Ordinal))
                 Assert.Equal(1, icons.PaletteIndexOf(1));
-            else if (file.Contains("Mariomon", StringComparison.OrdinalIgnoreCase) || file.Contains("Seaglass", StringComparison.OrdinalIgnoreCase))
+            else if (RealRoms.IsMariomon(rom) || file.Contains("Seaglass", StringComparison.OrdinalIgnoreCase))
                 Assert.Equal(4, icons.PaletteIndexOf(1));
             else if (file.Contains("Clover", StringComparison.OrdinalIgnoreCase))
                 Assert.Contains("before the palettes", icons.Layout);
