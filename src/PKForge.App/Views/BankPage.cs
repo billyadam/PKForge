@@ -183,6 +183,10 @@ public sealed class BankPage : ContentPage, IPadPagingHandler
         _secondClaim?.Activate();
         var host = IPlatformApplication.Current?.Services.GetService<ISecondaryDisplayHost>();
         if (host?.IsAvailable == true) { try { _ = host.ShowAsync(); } catch { } }
+        // Entries deposited before their save was recorded: linked by file name, so their
+        // origin shows the save's own name from now on.
+        try { Services.BankOrigins.LinkOld(_bank); }
+        catch (IOException error) { AppLog.Warn("bank", $"Linking origins failed: {error.Message}"); }
         RefreshBoxEntries();
         UpdatePreview();
         UpdateStatus();
@@ -775,9 +779,9 @@ public sealed class BankPage : ContentPage, IPadPagingHandler
 
     private string Describe(BankEntry entry)
     {
-        var species = _facts.SpeciesName(entry.Info.Species);
+        var species = _facts.SpeciesName(entry.Info);
         var nickname = BankFilter.IsDefaultNamed(entry.Info.Nickname, species) ? "" : $" “{entry.Info.Nickname}”";
-        return $"#{entry.Info.Species:000} {species}{nickname} Lv.{entry.Info.Level} · Gen {entry.Info.Generation} · {entry.Info.SourceName}";
+        return $"#{entry.Info.Species:000} {species}{nickname} Lv.{entry.Info.Level} · Gen {entry.Info.Generation} · {Services.BankOrigins.NameOf(entry.Info)}";
     }
 
     /// <summary>The cursor slot's mark, as the Y button and the footer chip both do it.</summary>
@@ -953,7 +957,7 @@ public sealed class BankPage : ContentPage, IPadPagingHandler
             options.Add(new PadOption("Release to the Wilds", IconPath: "release", Detail: "It leaves the bank and lives on in the wild lands around the Poképark. It may come back to visit."));
         }
         var choice = await PadMenu.ShowAsync(_hostGrid, entry.Info.Nickname,
-            Note($"From {entry.Info.SourceName} · Gen {entry.Info.Generation} · deposited {entry.AddedUtc:yyyy-MM-dd}"
+            Note($"From {Services.BankOrigins.NameOf(entry.Info)} · Gen {entry.Info.Generation} · deposited {entry.AddedUtc:yyyy-MM-dd}"
                 + (held ? $" · box {entry.Box + 1:00} is locked" : "")),
             options.ToArray());
         switch (choice)
@@ -1041,7 +1045,7 @@ public sealed class BankPage : ContentPage, IPadPagingHandler
         var residentId = $"bank:{entry.Id:N}";
         var park = services.GetService<PokeparkService>();
         var lived = park?.LoadRoster().Any(p => p.Id == residentId) == true;
-        var friend = wilds.Describe(entry.Info.Species, entry.Info.Form, entry.Info.Shiny, entry.Info.Nickname, trainer, entry.Info.SourceName,
+        var friend = wilds.Describe(entry.Info.Species, entry.Info.Form, entry.Info.Shiny, entry.Info.Nickname, trainer, Services.BankOrigins.NameOf(entry.Info),
             lived ? residentId : null, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)));
         await WildsFarewell.RunAsync(_hostGrid, friend, () =>
         {
@@ -1728,7 +1732,7 @@ public sealed class BankPage : ContentPage, IPadPagingHandler
         if (outcome.Success)
         {
             var export = session.ExportSlot(0, 0);
-            var info = engine.TryDescribeEntity(export.Data, entry.Info.SourceName, export.Format) ?? entry.Info;
+            var info = engine.TryDescribeEntity(export.Data, entry.Info.SourceName, export.Format)?.FromSameOrigin(entry.Info) ?? entry.Info;
             _bank.Replace(entry.Id, export.Data, info);
             RefreshBoxEntries();
             ForgetPanelSummary(); // same id, new Pokémon: the panel must read it again
@@ -2041,8 +2045,31 @@ public sealed class BankPage : ContentPage, IPadPagingHandler
 
     /// <summary>A Bank entry as a storage slot (what the box painter draws).</summary>
     private SlotSummary Slot(BankEntry entry, int slot) =>
-        new(_boxIndex, slot, entry.Info.Species, entry.Info.Nickname, entry.Info.Shiny, true, entry.Info.Form,
-            HeldItem: _facts.HeldItem(entry), Traits: entry.Info.Traits ?? default);
+        BoxGridRenderer.WithOwnIcon(
+            new(_boxIndex, slot, entry.Info.Species, entry.Info.Nickname, entry.Info.Shiny, true, entry.Info.Form,
+                HeldItem: _facts.HeldItem(entry), Traits: entry.Info.Traits ?? default),
+            OwnIcon(entry.Info));
+
+    /// <summary>
+    /// The box icon the Pokémon's own game draws, read from its ROM at deposit, when that game's
+    /// species is not the national one PKForge would draw (a ROM hack's fakemon); else null and
+    /// the usual sprite is shown. Decoded once per stored icon.
+    /// </summary>
+    private SKImage? OwnIcon(BankEntryInfo info)
+    {
+        if (info.Rom is not { Icon: { Length: > 0 } png, SpeciesName: { Length: > 0 } inGame })
+            return null;
+        var national = (uint)info.Species < (uint)_data.SpeciesNames.Count ? _data.SpeciesNames[info.Species] : "";
+        if (string.Equals(inGame.Trim(), national, StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (OwnIconImages.TryGetValue(png, out var image))
+            return image;
+        image = SKImage.FromEncodedData(png);
+        if (image is not null) OwnIconImages.AddOrUpdate(png, image);
+        return image;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], SKImage> OwnIconImages = new();
 
     private readonly CarryHand _hand = new();
     private readonly WellLayer _wellLayer = new();
@@ -2147,8 +2174,11 @@ public sealed class BankPage : ContentPage, IPadPagingHandler
 
         var info = entry.Info;
         var summary = _panelSummary is { } loaded && _panelFor == entry.Id ? loaded : null;
-        var species = summary?.SpeciesName
-            ?? ((uint)info.Species < (uint)_data.SpeciesNames.Count ? _data.SpeciesNames[info.Species] : $"#{info.Species}");
+        var national = (uint)info.Species < (uint)_data.SpeciesNames.Count ? _data.SpeciesNames[info.Species] : $"#{info.Species}";
+        // The name its own game gives it (read from the ROM at deposit) wins over any national guess.
+        var species = info.Rom?.SpeciesName is { Length: > 0 } inGame ? inGame : summary?.SpeciesName ?? national;
+        // A species its game names differently is not the national one: no Pokédex entry fits it.
+        var ownSpecies = !string.Equals(species, national, StringComparison.OrdinalIgnoreCase) && info.Rom?.SpeciesName is { Length: > 0 };
         var name = summary?.DisplayName ?? (string.IsNullOrWhiteSpace(info.Nickname) ? species : info.Nickname);
         SKColor? accent = summary?.Types is { Count: > 0 } types ? InfoKit.TypeColor(types[0]).ToSKColor() : null;
 
@@ -2160,13 +2190,18 @@ public sealed class BankPage : ContentPage, IPadPagingHandler
             using var paint = new SKPaint { Shader = shader, IsAntialias = true };
             canvas.DrawRoundRect(new SKRect(3, 3, width - 3, height - 3), 25, 25, paint);
         }
-        var from = string.IsNullOrWhiteSpace(info.SourceName) ? $"Gen {info.Generation}" : $"From {info.SourceName}";
+        var source = Services.BankOrigins.NameOf(info);
+        var from = string.IsNullOrWhiteSpace(source) ? $"Gen {info.Generation}" : $"From {source}";
         EditorPaint.PaintHeader(canvas, new SKRect(0, 0, width, EditorPaint.DesignHeaderHeight),
-            new EditorPaint.Header(name, info.Level, info.Shiny, summary?.Gender ?? -1, species, from, accent), face, 1);
+            // The summary's level when loaded: a ROM hack's species grows at its own game's rate.
+            new EditorPaint.Header(name, summary?.Level ?? info.Level, info.Shiny, summary?.Gender ?? -1, species, from, accent), face, 1);
 
         // The Pokédex entry card along the bottom, as tall as its text.
         const float dexText = 28;
-        var (dexLines, version) = DexEntryLines(entry.Id, info.Species, dexText, width - 100);
+        // A species its own game names differently: that game's Pokédex text, when its ROM was read.
+        var (dexLines, version) = !ownSpecies ? DexEntryLines(entry.Id, info.Species, dexText, width - 100)
+            : summary?.DexText is { Length: > 0 } own ? (SummaryInk.Wrap(own, dexText, width - 100).Take(DexMaxLines).ToList(), "")
+            : (new List<string>(), "");
         var dexHeight = dexLines.Count == 0 ? 0 : 40 + dexLines.Count * SummaryInk.Leading(dexText);
         var dexTop = height - 24 - dexHeight;
 
@@ -2174,22 +2209,27 @@ public sealed class BankPage : ContentPage, IPadPagingHandler
         var top = EditorPaint.DesignHeaderHeight + 18;
         var bottom = (dexLines.Count > 0 ? dexTop : height) - 18;
         var portrait = new SKRect(24, top, 280, Math.Min(bottom, top + 330));
-        PaintPortrait(canvas, portrait, info.Look, accent);
+        PaintPortrait(canvas, portrait, info.Look, accent, OwnIcon(info));
 
         var rows = new List<(string Label, Action<float> Value)>();
         const float labelX = 304, valueX = 440;
         void Text(string label, string? value) => rows.Add((label, cy =>
             SummaryInk.Draw(canvas, SummaryInk.Fit(value ?? "None", text, width - valueX - 24), valueX, SummaryInk.Center(cy, text), text, EditorPaint.Value)));
-        Text($"No.{info.Species:000}", DexFacts.Default.Genus(info.Species) ?? species);
+        // A species its own game names differently has no PKForge category ("Vigilante Pokémon"
+        // belongs to the national species its id maps to): its in-game id and name instead.
+        if (ownSpecies && info.Rom is { RawSpecies: var raw })
+            Text($"No.{raw:000}", summary?.Category is { Length: > 0 } category ? $"{category} Pokémon" : species);
+        else
+            Text($"No.{info.Species:000}", DexFacts.Default.Genus(info.Species) ?? species);
         if (summary is not null)
         {
             if (summary.Types.Count > 0)
                 rows.Add(("Type", cy =>
                 {
                     var x = valueX;
-                    foreach (var type in summary.Types)
+                    foreach (var (type, name) in TypePlates.Of(summary))
                     {
-                        TypePlates.Paint(canvas, new SKRect(x, cy - 19, x + 124, cy + 19), type);
+                        TypePlates.Paint(canvas, new SKRect(x, cy - 19, x + 124, cy + 19), type, name);
                         x += 134;
                     }
                 }));
@@ -2237,7 +2277,7 @@ public sealed class BankPage : ContentPage, IPadPagingHandler
     /// The HOME render on a card lit in the type colour; the pixel sprite stands in only when
     /// no render will come, and while it loads the card stays empty for a blink.
     /// </summary>
-    private void PaintPortrait(SKCanvas canvas, SKRect card, SpriteLook look, SKColor? accent)
+    private void PaintPortrait(SKCanvas canvas, SKRect card, SpriteLook look, SKColor? accent, SKImage? own = null)
     {
         var glow = accent ?? EditorPaint.Cyan;
         using (var shader = SKShader.CreateRadialGradient(new SKPoint(card.MidX, card.MidY + card.Height * 0.12f), card.Width * 0.75f,
@@ -2246,6 +2286,15 @@ public sealed class BankPage : ContentPage, IPadPagingHandler
             canvas.DrawRoundRect(card, 22, 22, fill);
         using (var rim = new SKPaint { Color = PksmPaint.Mix(glow, SKColors.White, 0.3f).WithAlpha(200), IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 3 })
             canvas.DrawRoundRect(SKRect.Inflate(card, -1.5f, -1.5f), 22, 22, rim);
+
+        // A ROM hack's own species: its game's box icon, scaled up pixel for pixel.
+        if (own is not null)
+        {
+            var edge = Math.Min(card.Width, card.Height) - 24;
+            canvas.DrawImage(own, new SKRect(card.MidX - edge / 2, card.MidY - edge / 2, card.MidX + edge / 2, card.MidY + edge / 2),
+                BoxGridRenderer.SpriteSampling);
+            return;
+        }
 
         var home = _sprites.GetHome(look);
         if (home is null) _sprites.WarmHome(look, _frame.Request);
@@ -2308,7 +2357,9 @@ public sealed class BankPage : ContentPage, IPadPagingHandler
             SummaryInk.Draw(canvas, line, area.Left, y, size, Pksm.Ink);
             y += SummaryInk.Leading(size);
         }
-        SummaryInk.Draw(canvas, $"Pokémon {version}", area.Right, y - SummaryInk.Leading(size), size, EditorPaint.Cyan, align: SKTextAlign.Right);
+        // A ROM hack's own entry has no game name PKForge can trust (Clover's header says Emerald).
+        if (version.Length > 0)
+            SummaryInk.Draw(canvas, $"Pokémon {version}", area.Right, y - SummaryInk.Leading(size), size, EditorPaint.Cyan, align: SKTextAlign.Right);
     }
 
     /// <summary>A new Pokédex entry every little while, like flipping through the dex.</summary>

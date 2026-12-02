@@ -288,6 +288,14 @@ public static class SummaryLoaders
         MonSummary? built;
         using (var session = engine.OpenEntitySession(data, entry.Info.Nickname, entry.Info.Format))
             built = session is null ? null : summaries.Build(session, 0, 0, analyzeLegality);
+        // A Pokémon from a ROM-linked save: read through its own game's data (a hack's fakemon
+        // types, stats and abilities), even when no PKHeX reading exists (a sealed entry).
+        if (entry.Info.Rom is { Sha1: { } sha1 } && RomPacks.Get(sha1) is { } pack
+            && PKForge.Engine.Roms.Gen3RomRecord.Read(data, entry.Info.Format) is { } record)
+            built = PKForge.Engine.Roms.Gen3RomSummary.Apply(record, pack, built, entry.Info.Species, entry.Info.Traits ?? default);
+        // A fakemon is drawn with its game's own box icon, as the Bank grid draws it.
+        if (built is not null && GameIcons.Of(entry.Info) is { } icon)
+            built = built with { GameIcon = icon };
         var cache = analyzeLegality ? BankFull : BankQuick;
         if (cache.Count > 256) cache.Clear();
         cache[key] = built;
@@ -295,5 +303,36 @@ public static class SummaryLoaders
     });
 
     public static Task<MonSummary?> FromSlot(ISaveEngineSession session, IMonSummaryService summaries,
-        int box, int slot, bool analyzeLegality) => Task.Run(() => summaries.Build(session, box, slot, analyzeLegality));
+        int box, int slot, bool analyzeLegality) => Task.Run(() => WithGameData(session, box, slot, summaries.Build(session, box, slot, analyzeLegality)));
+
+    /// <summary>
+    /// The open save's Pokémon read through its linked ROM's data, once that ROM has been read
+    /// (the box screen reads it for its icons). Other sessions, and saves with no ROM, keep
+    /// PKForge's own summary.
+    /// </summary>
+    private static MonSummary? WithGameData(ISaveEngineSession session, int box, int slot, MonSummary? built)
+    {
+        var services = IPlatformApplication.Current?.Services;
+        if (services?.GetService<RomNames>() is not { } roms
+            || services.GetService<ISaveSessionService>() is not { Current: { } current, CurrentSession: { } open }
+            || !ReferenceEquals(open, session)
+            || roms.LinkOf(current.Document.DocumentId)?.RomDocumentId is not { } romDocument
+            || !roms.TryLoaded(romDocument, out var rom) || rom?.Pack is not { } pack)
+            return built;
+        try
+        {
+            var export = session.ExportSlot(box, slot);
+            var summary = PKForge.Engine.Roms.Gen3RomRecord.Read(export.Data, export.Format) is { } record
+                ? PKForge.Engine.Roms.Gen3RomSummary.Apply(record, pack, built, built?.Species ?? 0, built?.Traits ?? default)
+                : built;
+            // A fakemon is drawn with its game's own box icon, as the box draws it.
+            return summary is not null && SaveRomIcons.IconPng(export.Data, export.Format, summary.Species, out _) is { } icon
+                ? summary with { GameIcon = icon }
+                : summary;
+        }
+        catch (Exception error) when (error is InvalidOperationException or NotSupportedException or ArgumentException)
+        {
+            return built; // a slot this engine cannot export keeps PKForge's summary
+        }
+    }
 }

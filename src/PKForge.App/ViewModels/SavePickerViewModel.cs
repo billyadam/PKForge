@@ -381,6 +381,9 @@ public partial class SavePickerViewModel : ObservableObject
         return detected with { GameLabel = identity.DisplayName, Guess = guess, Identity = identity };
     }
 
+    /// <summary>Every save found with its identity, hidden ones and backup copies included (the Bank links its old entries' origins by them).</summary>
+    public IReadOnlyList<DetectedSave> AllDetected => [.. _detected.Select(Resolve)];
+
     /// <summary>The save as detected, before the player's identity (for the identity sheet).</summary>
     public DetectedSave? DetectedFor(string documentId) => _detected.FirstOrDefault(s => s.DocumentId == documentId);
 
@@ -616,6 +619,8 @@ public partial class SavePickerViewModel : ObservableObject
             var opening = _sessions.OpenAsync(new PickedDocument(save.DocumentId, save.EngineHint));
             PerfTrace.Log("open.ui-thread-blocked", syncWatch);
             await opening;
+            // A ROM found beside the save becomes its ROM, for the Bank's in-game names.
+            IPlatformApplication.Current?.Services.GetService<Services.RomNames>()?.RememberFound(save.DocumentId, save.RomDocumentId, save.RomFileName);
             syncWatch.Restart();
             _boxBrowser.RefreshFromCurrentSession();
             PerfTrace.Log("open.refresh-snapshot", syncWatch);

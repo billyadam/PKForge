@@ -1571,6 +1571,33 @@ public sealed partial class BoxBrowserPage : ContentPage, IPadPagingHandler, IPa
         if (ok) _viewModel.ClearMarksQuietly();
     }
 
+    /// <summary>
+    /// The Bank facts for a Pokémon leaving this save, with the name its own game gives it when the
+    /// save's ROM can be read (a ROM hack's fakemon included). A Gen 3 GBA save with no ROM yet is
+    /// asked for one once (<paramref name="mayAsk"/>), unless the player said not to for this save.
+    /// </summary>
+    private async Task<BankEntryInfo> WithGameNameAsync(BankEntryInfo info, SlotExport export, bool mayAsk)
+    {
+        // The save it leaves, so the Bank names it as the save is named now (a rename follows).
+        if (DocumentId is { } source) info = info with { SourceDocumentId = source };
+        var rom = IPlatformApplication.Current?.Services.GetService<Services.RomNames>();
+        if (rom is null || DocumentId is not { } documentId || !Services.RomNames.CanName(export)) return info;
+        if (mayAsk && !rom.HasRom(documentId) && rom.MayAsk(documentId))
+        {
+            var choice = await PadMenu.ShowAsync(_hostGrid, "Show this game's own names?",
+                "Pick this game's ROM file once. PKForge reads the names the game gives its Pokémon, a ROM hack's own included, " +
+                "and shows them in the Bank. The ROM is only read, never changed.",
+                "Pick the ROM", "Not now", "Don't ask for this save");
+            if (choice == "Don't ask for this save")
+                rom.Decline(documentId);
+            else if (choice == "Pick the ROM" && _sessionsFor() is { } session)
+                // Checked against this save's own Pokémon before it is linked (RomLinkFlow).
+                await RomLinkFlow.PickAsync(_hostGrid, documentId,
+                    () => Task.FromResult(PKForge.Engine.Roms.Gen3RomMatch.Records(session)));
+        }
+        return await rom.StampAsync(documentId, info, export);
+    }
+
     /// <summary>Deposits every marked mon in the Bank, all or none: every one is read first,
     /// the Bank takes them in one write, and only then does a move empty the slots in one safe
     /// save write (a failed save write takes the deposits back out of the Bank).</summary>
@@ -1592,7 +1619,7 @@ public sealed partial class BoxBrowserPage : ContentPage, IPadPagingHandler, IPa
                 _viewModel.Status = $"Nothing was sent: {BoxBrowserViewModel.SlotLabel(box, markedSlot)} could not be read for the Bank.";
                 return;
             }
-            deposits.Add(new BankDeposit(export.Data, info));
+            deposits.Add(new BankDeposit(export.Data, await WithGameNameAsync(info, export, mayAsk: deposits.Count == 0)));
         }
         var leaving = PortalSources(marked);
         var outcome = await PKForge.Engine.BankTransfers.DepositAsync(bank, deposits,
@@ -4624,6 +4651,7 @@ public sealed partial class BoxBrowserPage : ContentPage, IPadPagingHandler, IPa
             _viewModel.Status = $"{nickname} could not be read for the Bank. Nothing was sent.";
             return;
         }
+        info = await WithGameNameAsync(info, export, mayAsk: true);
 
         var leaving = PortalSources([(_viewModel.BoxIndex, slot)]);
         if (copyInsteadOfMove)
@@ -4779,7 +4807,7 @@ public sealed partial class BoxBrowserPage : ContentPage, IPadPagingHandler, IPa
         View? otRow = null;
 
         var species = FocusBorder(NamedPicker("SPECIES", nameof(BoxBrowserViewModel.EditSpecies), data.SpeciesNames, null,
-            openPokedex: true, shaded: true), "Species", async () =>
+            openPokedex: true, shaded: true, shownName: GameSpeciesName), "Species", async () =>
         {
             var session = _sessionsFor();
             if (session is null) return;
