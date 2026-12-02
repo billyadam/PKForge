@@ -786,8 +786,9 @@ internal static class ExpansionFormat
 
     /// <summary>
     /// Every box of the profile has a name the game could have written: a terminated
-    /// string of at most 8 characters that starts with a glyph and holds no NUL before
-    /// its terminator, followed by one wallpaper byte per box below 32.
+    /// string of at most 8 characters that starts and ends with a glyph (spaces, 0x00 in Gen 3
+    /// text, only between glyphs: Super Mariomon names its 14th box "CPT BOX"), followed by one
+    /// wallpaper byte per box below 32.
     /// </summary>
     internal static bool HasBoxNames(ReadOnlySpan<byte> storage, ExpansionProfile profile) =>
         HasBoxNames(storage, profile.BoxNamesOffset, profile.BoxCount);
@@ -800,7 +801,7 @@ internal static class ExpansionFormat
         {
             var name = storage.Slice(offset + box * 9, 9);
             var end = name.IndexOf((byte)0xFF);
-            if (end <= 0 || name[..end].IndexOf((byte)0) >= 0)
+            if (end <= 0 || name[0] == 0x00 || name[end - 1] == 0x00)
                 return false;
         }
         for (var box = 0; box < boxes; box++)

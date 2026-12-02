@@ -42,7 +42,7 @@ public sealed class Gen3PokedexTableTests
                 Assert.StartsWith("Bulbasaur can be seen napping", dex.EntryOf(1)!.Description);
                 Assert.Equal("Wood Gecko", dex.EntryOf(252)!.Category);   // national numbering
             }
-            else if (file.Contains("Mariomon", StringComparison.OrdinalIgnoreCase))
+            else if (RealRoms.IsMariomon(rom))
             {
                 // The "Tattledex" holds only the game's own species, from Piranha Plant (906).
                 Assert.Equal("Flytrap", dex.EntryOf(906)!.Category);

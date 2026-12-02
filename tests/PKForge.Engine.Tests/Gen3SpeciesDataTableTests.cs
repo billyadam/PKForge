@@ -87,7 +87,7 @@ public sealed class Gen3SpeciesDataTableTests
                 Assert.Equal((0, 0), (semdrop.Type1, semdrop.Type2)); // Normal in Clover
                 Assert.Equal([80, 35, 65, 40, 50, 75], semdrop.BaseStats);
             }
-            else if (file.Contains("Mariomon", StringComparison.OrdinalIgnoreCase))
+            else if (RealRoms.IsMariomon(rom))
             {
                 Assert.Equal(36, table.Stride);                      // older expansion's 36-byte table
                 Assert.Equal(34, table.DataOf(1)!.HiddenAbility);    // Bulbasaur's Chlorophyll
